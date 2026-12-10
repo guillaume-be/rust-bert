@@ -1,13 +1,13 @@
+#![cfg(feature = "libtorch")]
 use rust_bert::nllb::{
     NLLBConfigResources, NLLBLanguages, NLLBMergeResources, NLLBResources, NLLBVocabResources,
 };
 use rust_bert::pipelines::common::{ModelResource, ModelType};
 use rust_bert::pipelines::translation::{Language, TranslationConfig, TranslationModel};
 use rust_bert::resources::RemoteResource;
-use tch::Device;
 
 #[test]
-// #[cfg_attr(not(feature = "all-tests"), ignore)]
+// #[cfg_attr(not(feature = "slow-tests"), ignore)]
 fn nllb_translation() -> anyhow::Result<()> {
     let model_resource = ModelResource::Torch(Box::new(RemoteResource::from_pretrained(
         NLLBResources::NLLB_600M_DISTILLED,
@@ -28,7 +28,7 @@ fn nllb_translation() -> anyhow::Result<()> {
         Some(merges_resource),
         source_languages,
         target_languages,
-        Device::Cpu,
+        rust_bert::Device::Cpu,
     );
     let model = TranslationModel::new(translation_config)?;
 

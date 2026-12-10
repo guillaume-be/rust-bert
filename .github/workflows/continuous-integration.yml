@@ -20,7 +20,7 @@ jobs:
       - uses: actions-rs/cargo@v1
         with:
           command: build
-          args: --features download-libtorch
+          args: --features libtorch-download
 
   build-no-defaults:
     name: Build no defaults
@@ -35,7 +35,104 @@ jobs:
       - uses: actions-rs/cargo@v1
         with:
           command: build
-          args: --no-default-features --features download-libtorch
+          args: --no-default-features --features libtorch-download
+
+  check-onnx-only:
+    name: Check ONNX-only build (no libtorch)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v2
+      - uses: actions-rs/toolchain@v1
+        with:
+          profile: minimal
+          toolchain: stable
+          override: true
+      - uses: actions-rs/cargo@v1
+        with:
+          command: check
+          args: --no-default-features --features onnx
+
+  test-onnx-only:
+    name: Integration tests (ONNX-only, no libtorch)
+    runs-on: ubuntu-latest
+    env:
+      ORT_DYLIB_PATH: /tmp/onnxruntime/lib/libonnxruntime.so
+    steps:
+      - uses: actions/checkout@v2
+      - uses: actions-rs/toolchain@v1
+        with:
+          profile: minimal
+          toolchain: stable
+          override: true
+      - name: Download onnxruntime dynamic library
+        run: |
+          wget -q https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-linux-x64-1.20.1.tgz -O /tmp/onnxruntime.tgz
+          mkdir -p /tmp/onnxruntime
+          tar xzf /tmp/onnxruntime.tgz -C /tmp/onnxruntime --strip-components=1
+      - uses: actions-rs/cargo@v1
+        with:
+          command: test
+          args: --package rust-bert
+            --no-default-features
+            --features onnx
+            --features remote
+            --features default-tls
+            --test onnx
+            --test onnx_pipelines
+
+  test-onnx-parity:
+    name: Cross-backend parity tests (libtorch + ONNX)
+    runs-on: ubuntu-latest
+    env:
+      ORT_DYLIB_PATH: /tmp/onnxruntime/lib/libonnxruntime.so
+    steps:
+      - uses: actions/checkout@v2
+      - uses: actions-rs/toolchain@v1
+        with:
+          profile: minimal
+          toolchain: stable
+          override: true
+      - name: Download onnxruntime dynamic library
+        run: |
+          wget -q https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-linux-x64-1.20.1.tgz -O /tmp/onnxruntime.tgz
+          mkdir -p /tmp/onnxruntime
+          tar xzf /tmp/onnxruntime.tgz -C /tmp/onnxruntime --strip-components=1
+      - uses: actions-rs/cargo@v1
+        with:
+          command: test
+          args: --package rust-bert
+            --features libtorch-download,onnx
+            --test onnx_parity
+
+  check-libtorch-onnx:
+    name: Check libtorch + ONNX dual build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v2
+      - uses: actions-rs/toolchain@v1
+        with:
+          profile: minimal
+          toolchain: stable
+          override: true
+      - uses: actions-rs/cargo@v1
+        with:
+          command: check
+          args: --features libtorch-doc-only,onnx
+
+  doc-tests:
+    name: Doc tests (libtorch stub + ONNX)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v2
+      - uses: actions-rs/toolchain@v1
+        with:
+          profile: minimal
+          toolchain: stable
+          override: true
+      - uses: actions-rs/cargo@v1
+        with:
+          command: test
+          args: --features libtorch-doc-only,onnx --doc
 
   build-windows:
     name: Build Windows
@@ -50,7 +147,7 @@ jobs:
       - uses: actions-rs/cargo@v1
         with:
           command: build
-          args: --features download-libtorch
+          args: --features libtorch-download
 
   build-mac-os:
     name: Build macOS
@@ -65,7 +162,7 @@ jobs:
       - uses: actions-rs/cargo@v1
         with:
           command: build
-          args: --features download-libtorch
+          args: --features libtorch-download
 
   test-batch-0:
     name: Integration tests (batch 0)
@@ -92,7 +189,7 @@ jobs:
             --test fnet
             --test deberta
             --test deberta_v2
-            --features download-libtorch
+            --features libtorch-download
 
   test-batch-1:
     name: Integration tests (batch 1)
@@ -118,7 +215,7 @@ jobs:
             --test longformer
             --test pegasus
             --test gpt_neo
-            --features download-libtorch
+            --features libtorch-download
 
   test-batch-2:
     name: Integration tests (batch 2)
@@ -138,11 +235,13 @@ jobs:
             --test longt5
             --test gpt_j
             --test nllb
-            --features download-libtorch
+            --features libtorch-download
 
   test-opt-features:
     name: Integration tests (Optional features)
     runs-on: ubuntu-latest
+    env:
+      ORT_DYLIB_PATH: /tmp/onnxruntime/lib/libonnxruntime.so
     steps:
       - uses: actions/checkout@v2
       - uses: actions-rs/toolchain@v1
@@ -150,6 +249,11 @@ jobs:
           profile: minimal
           toolchain: stable
           override: true
+      - name: Download onnxruntime dynamic library
+        run: |
+          wget -q https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-linux-x64-1.20.1.tgz -O /tmp/onnxruntime.tgz
+          mkdir -p /tmp/onnxruntime
+          tar xzf /tmp/onnxruntime.tgz -C /tmp/onnxruntime --strip-components=1
       - uses: actions-rs/cargo@v1
         with:
           command: test
@@ -158,7 +262,7 @@ jobs:
             --features hf-tokenizers
             --test onnx
             --test hf_tokenizers
-            --features download-libtorch
+            --features libtorch-download
 
   convert-model:
     name: Model conversion test

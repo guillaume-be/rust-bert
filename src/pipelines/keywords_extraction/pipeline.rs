@@ -22,7 +22,7 @@ use crate::pipelines::common::TokenizerOption;
 /// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 /// SOFTWARE.
 use crate::pipelines::keywords_extraction::tokenizer::StopWordsTokenizer;
-#[cfg(feature = "remote")]
+#[cfg(all(feature = "remote", feature = "libtorch"))]
 use crate::pipelines::sentence_embeddings::SentenceEmbeddingsModelType;
 use crate::pipelines::sentence_embeddings::{
     SentenceEmbeddingsConfig, SentenceEmbeddingsModel, SentenceEmbeddingsSentenceBertConfig,
@@ -92,7 +92,7 @@ pub struct KeywordExtractionConfig<'a> {
     pub max_sum_candidates: Option<usize>,
 }
 
-#[cfg(feature = "remote")]
+#[cfg(all(feature = "remote", feature = "libtorch"))]
 impl Default for KeywordExtractionConfig<'_> {
     fn default() -> Self {
         let sentence_embeddings_config =
@@ -148,21 +148,72 @@ impl<'a> KeywordExtractionModel<'a> {
     pub fn new(
         config: KeywordExtractionConfig<'a>,
     ) -> Result<KeywordExtractionModel<'a>, RustBertError> {
-        let tokenizer_config = SentenceEmbeddingsTokenizerConfig::from_file(
-            config
-                .sentence_embeddings_config
-                .tokenizer_config_resource
-                .get_local_path()?,
-        );
-        let sentence_bert_config = SentenceEmbeddingsSentenceBertConfig::from_file(
-            config
-                .sentence_embeddings_config
-                .sentence_bert_config_resource
-                .get_local_path()?,
-        );
+        // Captured before the sentence embeddings configuration is consumed to
+        // build the model.
+        let tokenizer_config_path = config
+            .sentence_embeddings_config
+            .tokenizer_config_resource
+            .get_local_path()?;
+        let sentence_bert_config_path = config
+            .sentence_embeddings_config
+            .sentence_bert_config_resource
+            .get_local_path()?;
         let sentence_embeddings_model =
             SentenceEmbeddingsModel::new(config.sentence_embeddings_config)?;
 
+        let tokenizer_config =
+            SentenceEmbeddingsTokenizerConfig::from_file(tokenizer_config_path.to_str().unwrap());
+        let sentence_bert_config = SentenceEmbeddingsSentenceBertConfig::from_file(
+            sentence_bert_config_path.to_str().unwrap(),
+        );
+        let do_lower_case = tokenizer_config
+            .do_lower_case
+            .unwrap_or(sentence_bert_config.do_lower_case);
+
+        let tokenizer = StopWordsTokenizer::new(
+            config.tokenizer_stopwords,
+            config.tokenizer_pattern,
+            do_lower_case,
+            config.tokenizer_forbidden_ngram_chars,
+        );
+
+        Ok(Self {
+            sentence_embeddings_model,
+            tokenizer,
+            scorer_type: config.scorer_type,
+            ngram_range: config.ngram_range,
+            num_keywords: config.num_keywords,
+            diversity: config.diversity,
+            max_sum_candidates: config.max_sum_candidates,
+        })
+    }
+
+    /// Build a new `KeywordExtractionModel` from a configuration and a
+    /// pre-built sentence embeddings model. This allows providing a custom
+    /// tokenizer / model type (e.g. for ONNX sentence embeddings models where
+    /// the underlying architecture cannot be inferred from the model type).
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - `KeywordExtractionConfig` object containing a sentence embeddings configuration and tokenizer-specific options
+    /// * `sentence_embeddings_model` - `SentenceEmbeddingsModel` to use for computing embeddings
+    pub fn new_with_sentence_embeddings_model(
+        config: KeywordExtractionConfig<'a>,
+        sentence_embeddings_model: SentenceEmbeddingsModel,
+    ) -> Result<KeywordExtractionModel<'a>, RustBertError> {
+        let tokenizer_config_path = config
+            .sentence_embeddings_config
+            .tokenizer_config_resource
+            .get_local_path()?;
+        let tokenizer_config =
+            SentenceEmbeddingsTokenizerConfig::from_file(tokenizer_config_path.to_str().unwrap());
+        let sentence_bert_config_path = config
+            .sentence_embeddings_config
+            .sentence_bert_config_resource
+            .get_local_path()?;
+        let sentence_bert_config = SentenceEmbeddingsSentenceBertConfig::from_file(
+            sentence_bert_config_path.to_str().unwrap(),
+        );
         let do_lower_case = tokenizer_config
             .do_lower_case
             .unwrap_or(sentence_bert_config.do_lower_case);
@@ -227,25 +278,22 @@ impl<'a> KeywordExtractionModel<'a> {
         let (flat_word_list, document_boundaries) =
             KeywordExtractionModel::flatten_word_list(&words);
 
-        let document_embeddings = self
-            .sentence_embeddings_model
-            .encode_as_tensor(inputs)?
-            .embeddings;
+        let document_embeddings = self.sentence_embeddings_model.encode_arrays(inputs)?;
 
         let word_embeddings = self
             .sentence_embeddings_model
-            .encode_as_tensor(&flat_word_list)?;
+            .encode_arrays(&flat_word_list)?;
 
         let mut output_keywords: Vec<Vec<Keyword>> = Vec::new();
         for (document_index, (start, end)) in document_boundaries.into_iter().enumerate() {
             let mut document_keywords = Vec::new();
             let document_embedding = document_embeddings
-                .select(0, document_index as i64)
-                .unsqueeze(0);
+                .slice(ndarray::s![document_index..(document_index + 1), ..])
+                .to_owned();
             let word_embeddings = word_embeddings
-                .embeddings
-                .slice(0, start as i64, end as i64, 1);
-            let num_keywords = min(self.num_keywords, word_embeddings.size()[0] as usize);
+                .slice(ndarray::s![start..end, ..])
+                .to_owned();
+            let num_keywords = min(self.num_keywords, word_embeddings.nrows());
             let local_top_word_indices = self.scorer_type.score_keywords(
                 document_embedding,
                 word_embeddings,

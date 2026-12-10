@@ -1,3 +1,4 @@
+#![cfg(feature = "libtorch")]
 use rust_bert::marian::{
     MarianConfigResources, MarianModelResources, MarianSourceLanguages, MarianSpmResources,
     MarianTargetLanguages, MarianVocabResources,
@@ -7,10 +8,9 @@ use rust_bert::pipelines::translation::{
     Language, TranslationConfig, TranslationModel, TranslationModelBuilder,
 };
 use rust_bert::resources::RemoteResource;
-use tch::Device;
 
 #[test]
-// #[cfg_attr(not(feature = "all-tests"), ignore)]
+// #[cfg_attr(not(feature = "slow-tests"), ignore)]
 fn test_translation() -> anyhow::Result<()> {
     //    Set-up translation model
     let model_resource = RemoteResource::from_pretrained(MarianModelResources::ENGLISH2ROMANCE);
@@ -29,7 +29,7 @@ fn test_translation() -> anyhow::Result<()> {
         Some(merges_resource),
         source_languages,
         target_languages,
-        Device::cuda_if_available(),
+        rust_bert::Device::cuda_if_available(),
     );
     let model = TranslationModel::new(translation_config)?;
 
@@ -49,10 +49,10 @@ fn test_translation() -> anyhow::Result<()> {
 }
 
 #[test]
-// #[cfg_attr(not(feature = "all-tests"), ignore)]
+// #[cfg_attr(not(feature = "slow-tests"), ignore)]
 fn test_translation_builder() -> anyhow::Result<()> {
     let model = TranslationModelBuilder::new()
-        .with_device(Device::cuda_if_available())
+        .with_device(rust_bert::Device::cuda_if_available())
         .with_model_type(ModelType::Marian)
         .with_source_languages(vec![Language::English])
         .with_target_languages(vec![Language::French])

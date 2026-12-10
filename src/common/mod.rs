@@ -1,12 +1,21 @@
 pub(crate) mod activations;
 pub mod config;
+pub mod device;
+#[cfg(feature = "libtorch")]
 pub(crate) mod dropout;
+#[cfg(feature = "libtorch")]
 pub(crate) mod embeddings;
 pub mod error;
+#[cfg(feature = "libtorch")]
 pub(crate) mod kind;
+#[cfg(feature = "libtorch")]
 pub(crate) mod linear;
 pub mod resources;
 pub(crate) mod summary;
+#[cfg(feature = "libtorch")]
+pub(crate) mod tensor_conversion;
+pub mod tensor_ops;
 
+#[cfg(feature = "libtorch")]
 pub use activations::Activation;
 pub use config::Config;

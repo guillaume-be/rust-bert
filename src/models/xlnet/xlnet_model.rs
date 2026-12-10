@@ -12,148 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::common::activations::Activation;
 use crate::common::dropout::Dropout;
-use crate::common::summary::{SequenceSummary, SummaryConfig, SummaryType};
+use crate::common::summary::{SequenceSummary, SummaryConfig};
 use crate::pipelines::common::{ModelType, TokenizerOption};
 use crate::pipelines::generation_utils::private_generation_utils::{
     PreparedInput, PrivateLanguageGenerator,
 };
-use crate::pipelines::generation_utils::{Cache, GenerateConfig, LMModelOutput, LanguageGenerator};
+use crate::pipelines::generation_utils::LMModelOutput;
+use crate::pipelines::generation_utils::{option_array2_to_tensor, option_array_to_tensor_f32};
+use crate::pipelines::generation_utils::{
+    Cache, GenerateConfig, GeneratedLogits, LanguageGenerator,
+};
 use crate::xlnet::attention::LayerState;
+pub use crate::xlnet::config::{AttentionType, XLNetConfig};
 use crate::xlnet::encoder::XLNetLayer;
 use crate::{Config, RustBertError};
-use serde::{Deserialize, Serialize};
 use std::borrow::{Borrow, BorrowMut};
-use std::collections::HashMap;
+
+use ndarray::ArrayD;
 use tch::nn::Init;
 use tch::{nn, Device, Kind, Tensor};
-
-/// # XLNet Pretrained model weight files
-pub struct XLNetModelResources;
-
-/// # XLNet Pretrained model config files
-pub struct XLNetConfigResources;
-
-/// # XLNet Pretrained model vocab files
-pub struct XLNetVocabResources;
-
-impl XLNetModelResources {
-    /// Shared under Apache 2.0 license by the XLNet Authors at <https://github.com/zihangdai/xlnet>. Modified with conversion to C-array format.
-    pub const XLNET_BASE_CASED: (&'static str, &'static str) = (
-        "xlnet-base-cased/model",
-        "https://huggingface.co/xlnet-base-cased/resolve/main/rust_model.ot",
-    );
-}
-
-impl XLNetConfigResources {
-    /// Shared under Apache 2.0 license by the XLNet Authors at <https://github.com/zihangdai/xlnet>. Modified with conversion to C-array format.
-    pub const XLNET_BASE_CASED: (&'static str, &'static str) = (
-        "xlnet-base-cased/config",
-        "https://huggingface.co/xlnet-base-cased/resolve/main/config.json",
-    );
-}
-
-impl XLNetVocabResources {
-    /// Shared under Apache 2.0 license by the XLNet Authors at <https://github.com/zihangdai/xlnet>. Modified with conversion to C-array format.
-    pub const XLNET_BASE_CASED: (&'static str, &'static str) = (
-        "xlnet-base-cased/spiece",
-        "https://huggingface.co/xlnet-base-cased/resolve/main/spiece.model",
-    );
-}
-
-#[allow(non_camel_case_types)]
-#[derive(Clone, Debug, Serialize, Deserialize, Copy)]
-/// # Attention type for the model (bidirectional or unidirectional)
-pub enum AttentionType {
-    /// Bidirectional (XLNet)
-    bi,
-    /// Unidirectional (Transformer-XL)
-    uni,
-}
-
-#[derive(Debug, Serialize, Deserialize, Clone)]
-/// # XLNet model configuration
-/// Defines the XLNet model architecture (e.g. number of layers, hidden layer size, label mapping...)
-pub struct XLNetConfig {
-    pub vocab_size: i64,
-    pub d_model: i64,
-    pub n_layer: i64,
-    pub d_head: i64,
-    pub n_head: i64,
-    pub d_inner: i64,
-    pub ff_activation: Activation,
-    pub untie_r: bool,
-    pub attn_type: AttentionType,
-    pub initializer_range: f32,
-    pub layer_norm_eps: Option<f64>,
-    pub dropout: f64,
-    pub mem_len: Option<i64>,
-    pub reuse_len: Option<i64>,
-    pub clamp_len: Option<i64>,
-    pub bi_data: bool,
-    pub same_length: bool,
-    pub summary_type: Option<SummaryType>,
-    pub summary_use_proj: Option<bool>,
-    pub summary_activation: Option<Activation>,
-    pub summary_proj_to_labels: Option<bool>,
-    pub summary_first_dropout: Option<f64>,
-    pub summary_last_dropout: Option<f64>,
-    pub start_n_top: Option<i64>,
-    pub end_n_top: Option<i64>,
-    pub use_cache: Option<bool>,
-    pub bos_token_id: i64,
-    pub eos_token_id: i64,
-    pub pad_token_id: i64,
-    pub id2label: Option<HashMap<i64, String>>,
-    pub label2id: Option<HashMap<String, i64>>,
-    pub output_attentions: Option<bool>,
-    pub output_hidden_states: Option<bool>,
-    pub chunk_size_feed_forward: Option<i64>,
-}
-
-impl Config for XLNetConfig {}
-
-impl Default for XLNetConfig {
-    fn default() -> Self {
-        XLNetConfig {
-            vocab_size: 32000,
-            d_model: 1024,
-            n_layer: 24,
-            d_head: 64,
-            n_head: 16,
-            d_inner: 4096,
-            ff_activation: Activation::gelu,
-            untie_r: true,
-            attn_type: AttentionType::bi,
-            initializer_range: 0.02,
-            layer_norm_eps: Some(1e-12),
-            dropout: 0.1,
-            mem_len: Some(512),
-            reuse_len: None,
-            clamp_len: Some(-1),
-            bi_data: false,
-            same_length: false,
-            summary_type: Some(SummaryType::last),
-            summary_use_proj: Some(true),
-            summary_activation: Some(Activation::tanh),
-            summary_proj_to_labels: Some(true),
-            summary_first_dropout: Some(0.1),
-            summary_last_dropout: Some(0.1),
-            start_n_top: Some(5),
-            end_n_top: Some(5),
-            use_cache: None,
-            bos_token_id: 1,
-            eos_token_id: 2,
-            pad_token_id: 5,
-            id2label: None,
-            label2id: None,
-            output_attentions: None,
-            output_hidden_states: None,
-            chunk_size_feed_forward: None,
-        }
-    }
-}
 
 /// # XLNet Base model
 /// Base architecture for XLNet models. Task-specific models will be built from this common base model
@@ -1553,7 +1431,7 @@ impl XLNetGenerator {
         tokenizer: TokenizerOption,
     ) -> Result<XLNetGenerator, RustBertError> {
         let config_path = generate_config.config_resource.get_local_path()?;
-        let device = generate_config.device;
+        let device: tch::Device = generate_config.device.into();
 
         generate_config.validate();
         let mut var_store = nn::VarStore::new(device);
@@ -1599,9 +1477,10 @@ impl PrivateLanguageGenerator for XLNetGenerator {
     fn _get_tokenizer_mut(&mut self) -> &mut TokenizerOption {
         &mut self.tokenizer
     }
-    fn get_device(&self) -> Device {
-        self.var_store.device()
+    fn get_device(&self) -> crate::Device {
+        crate::Device::from(self.var_store.device())
     }
+    #[cfg(feature = "libtorch")]
     fn get_var_store_mut(&mut self) -> Result<&mut nn::VarStore, RustBertError> {
         Ok(&mut self.var_store)
     }
@@ -1633,35 +1512,86 @@ impl PrivateLanguageGenerator for XLNetGenerator {
 
     fn forward_t(
         &self,
-        input_ids: Option<&Tensor>,
+        input_ids: Option<&ndarray::Array2<i64>>,
         layer_past: Cache,
-        attention_mask: Option<&Tensor>,
-        _token_type_ids: Option<&Tensor>,
-        _position_ids: Option<&Tensor>,
-        _input_embeds: Option<&Tensor>,
-        _encoder_outputs: Option<&Tensor>,
-        decoder_input_ids: Option<&Tensor>,
+        attention_mask: Option<&ndarray::Array2<i64>>,
+        _token_type_ids: Option<&ndarray::Array2<i64>>,
+        _position_ids: Option<&ndarray::Array2<i64>>,
+        _input_embeds: Option<&ArrayD<f32>>,
+        _encoder_outputs: Option<&ArrayD<f32>>,
+        decoder_input_ids: Option<&ndarray::Array2<i64>>,
         train: bool,
-    ) -> Result<LMModelOutput, RustBertError> {
-        match layer_past {
+    ) -> Result<GeneratedLogits, RustBertError> {
+        #[cfg(feature = "libtorch")]
+        let (
+            input_ids,
+            _attention_mask,
+            _token_type_ids,
+            _position_ids,
+            _input_embeds,
+            _encoder_outputs,
+            _decoder_input_ids,
+        ) = (
+            option_array2_to_tensor(input_ids, self.get_device()),
+            option_array2_to_tensor(attention_mask, self.get_device()),
+            option_array2_to_tensor(_token_type_ids, self.get_device()),
+            option_array2_to_tensor(_position_ids, self.get_device()),
+            option_array_to_tensor_f32(_input_embeds, self.get_device()),
+            option_array_to_tensor_f32(_encoder_outputs, self.get_device()),
+            option_array2_to_tensor(decoder_input_ids, self.get_device()),
+        );
+        // XLNet generation predicts only the last (dummy) token of the prepared
+        // input: the permutation mask masks out that position and the target
+        // mapping selects it. Both are fully determined by the input shape, so
+        // they are rebuilt here at every step (mirroring the reference
+        // `prepare_inputs_for_generation`) instead of being carried through the
+        // backend-neutral `PreparedInput`, which only supports 2-D arrays.
+        #[cfg(feature = "libtorch")]
+        let (perm_mask, target_mapping) = match &input_ids {
+            Some(input_ids) => {
+                let batch_size = input_ids.size()[0];
+                let sequence_length = input_ids.size()[1];
+                let perm_mask = Tensor::zeros(
+                    [batch_size, sequence_length, sequence_length],
+                    (Kind::Float, input_ids.device()),
+                );
+                let _ = perm_mask.narrow(2, sequence_length - 1, 1).fill_(1.0);
+                let target_mapping = Tensor::zeros(
+                    [batch_size, 1, sequence_length],
+                    (Kind::Float, input_ids.device()),
+                );
+                let _ = target_mapping.narrow(2, sequence_length - 1, 1).fill_(1.0);
+                (Some(perm_mask), Some(target_mapping))
+            }
+            None => (None, None),
+        };
+        #[cfg(not(feature = "libtorch"))]
+        let (_, _, _, _, _, _, _) = (
+            input_ids,
+            attention_mask,
+            token_type_ids,
+            position_ids,
+            input_embeds,
+            encoder_outputs,
+            decoder_input_ids,
+        );
+        let match_out = match layer_past {
             Cache::XLNetCache(layer_past) => self.model.forward_t(
-                input_ids,
+                input_ids.as_ref(),
                 None,
                 layer_past,
-                attention_mask,
-                // For XLNet the decoder_input_ids are used as a placeholder for the target mapping
-                decoder_input_ids,
+                perm_mask.as_ref(),
+                target_mapping.as_ref(),
                 None,
                 None,
                 train,
             ),
             Cache::None => self.model.forward_t(
-                input_ids,
+                input_ids.as_ref(),
                 None,
                 None,
-                attention_mask,
-                // For XLNet the decoder_input_ids are used as a placeholder for the target mapping
-                decoder_input_ids,
+                perm_mask.as_ref(),
+                target_mapping.as_ref(),
                 None,
                 None,
                 train,
@@ -1669,16 +1599,26 @@ impl PrivateLanguageGenerator for XLNetGenerator {
             _ => Err(RustBertError::ValueError(
                 "Cache not compatible with XLNet Model".into(),
             )),
-        }
+        };
+        let output = match_out?;
+        Ok(GeneratedLogits {
+            lm_logits: crate::common::tensor_conversion::tensor_to_array_f32(&output.lm_logits)?,
+            cache: output.cache,
+        })
     }
 
     fn prepare_inputs_for_generation<'a>(
         &self,
-        input_ids: Tensor,
-        _encoder_outputs: Option<&'a Tensor>,
+        input_ids: ndarray::Array2<i64>,
+        _encoder_outputs: Option<&'a ArrayD<f32>>,
         past: Cache,
-        _attention_mask: Tensor,
+        _attention_mask: ndarray::Array2<i64>,
     ) -> PreparedInput<'a> {
+        #[cfg(feature = "libtorch")]
+        let input_ids = option_array2_to_tensor(Some(&input_ids), self.get_device()).unwrap();
+        #[cfg(feature = "libtorch")]
+        let _attention_mask = option_array2_to_tensor(Some(&_attention_mask), self.get_device()).unwrap();
+        #[cfg(feature = "libtorch")]
         let effective_batch_size = input_ids.size()[0];
         let sequence_length = input_ids.size()[1];
         let dummy_token =
@@ -1700,18 +1640,9 @@ impl PrivateLanguageGenerator for XLNetGenerator {
             }
             _ => Tensor::cat(&[input_ids, dummy_token], 1),
         };
-        let sequence_length = input_ids.size()[1];
-        let perm_mask = Tensor::zeros(
-            [effective_batch_size, sequence_length, sequence_length],
-            (Kind::Float, input_ids.device()),
-        );
-        let _ = perm_mask.narrow(2, sequence_length - 1, 1).fill_(1.0);
-
-        let target_mapping = Tensor::zeros(
-            [effective_batch_size, 1, sequence_length],
-            (Kind::Float, input_ids.device()),
-        );
-        let _ = target_mapping.narrow(2, sequence_length - 1, 1).fill_(1.0);
+        // The permutation mask and target mapping consumed by the XLNet forward
+        // pass are rebuilt in `forward_t` from the prepared input shape; the
+        // backend-neutral `PreparedInput` cannot carry their 3-D layout.
 
         match past {
             Cache::XLNetCache(past) => {
@@ -1733,29 +1664,44 @@ impl PrivateLanguageGenerator for XLNetGenerator {
                         past
                     };
                     PreparedInput {
-                        prepared_input: Some(input_ids),
-                        prepared_attention_mask: Some(perm_mask),
+                        prepared_input: Some(
+                            crate::common::tensor_conversion::tensor_to_array_i64(&input_ids)
+                                .unwrap()
+                                .into_dimensionality::<ndarray::Ix2>()
+                                .unwrap(),
+                        ),
+                        prepared_attention_mask: None,
                         prepared_encoder_output: None,
-                        prepared_decoder_input: Some(target_mapping),
+                        prepared_decoder_input: None,
                         prepared_position_ids: None,
                         prepared_past: Cache::XLNetCache(Some(past)),
                     }
                 } else {
                     PreparedInput {
-                        prepared_input: Some(input_ids),
-                        prepared_attention_mask: Some(perm_mask),
+                        prepared_input: Some(
+                            crate::common::tensor_conversion::tensor_to_array_i64(&input_ids)
+                                .unwrap()
+                                .into_dimensionality::<ndarray::Ix2>()
+                                .unwrap(),
+                        ),
+                        prepared_attention_mask: None,
                         prepared_encoder_output: None,
-                        prepared_decoder_input: Some(target_mapping),
+                        prepared_decoder_input: None,
                         prepared_position_ids: None,
                         prepared_past: Cache::XLNetCache(None),
                     }
                 }
             }
             Cache::None => PreparedInput {
-                prepared_input: Some(input_ids),
-                prepared_attention_mask: Some(perm_mask),
+                prepared_input: Some(
+                    crate::common::tensor_conversion::tensor_to_array_i64(&input_ids)
+                        .unwrap()
+                        .into_dimensionality::<ndarray::Ix2>()
+                        .unwrap(),
+                ),
+                prepared_attention_mask: None,
                 prepared_encoder_output: None,
-                prepared_decoder_input: Some(target_mapping),
+                prepared_decoder_input: None,
                 prepared_position_ids: None,
                 prepared_past: Cache::XLNetCache(None),
             },
@@ -1766,25 +1712,37 @@ impl PrivateLanguageGenerator for XLNetGenerator {
     fn reorder_cache(
         &self,
         past: &mut Cache,
-        _encoder_outputs: Option<Tensor>,
-        beam_indices: &Tensor,
-    ) -> Option<Tensor> {
-        match past {
-            Cache::XLNetCache(old_cache_option) => match old_cache_option {
-                Some(old_cache) => {
-                    for layer_state in old_cache.iter_mut() {
-                        if layer_state.is_some() {
-                            layer_state.as_mut().unwrap().reorder_cache(beam_indices)
-                        };
+        _encoder_outputs: Option<ArrayD<f32>>,
+        beam_indices: &[i64],
+    ) -> Option<ArrayD<f32>> {
+        #[cfg(feature = "libtorch")]
+        {
+            let beam_indices_tensor =
+                tch::Tensor::from_slice(beam_indices).to_device(self.get_device().into());
+            match past {
+                Cache::XLNetCache(old_cache_option) => match old_cache_option {
+                    Some(old_cache) => {
+                        for layer_state in old_cache.iter_mut() {
+                            if layer_state.is_some() {
+                                layer_state
+                                    .as_mut()
+                                    .unwrap()
+                                    .reorder_cache(&beam_indices_tensor)
+                            };
+                        }
+                        None
                     }
-                    None
+                    None => None,
+                },
+                Cache::None => None,
+                _ => {
+                    panic!("Invalid cache for XLNet model");
                 }
-                None => None,
-            },
-            Cache::None => None,
-            _ => {
-                panic!("Invalid cache for XLNet model");
             }
+        }
+        #[cfg(not(feature = "libtorch"))]
+        {
+            None
         }
     }
 }

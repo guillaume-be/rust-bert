@@ -18,11 +18,18 @@ use crate::pipelines::common::{ModelType, TokenizerOption};
 use crate::pipelines::generation_utils::private_generation_utils::{
     PreparedInput, PrivateLanguageGenerator,
 };
-use crate::pipelines::generation_utils::{Cache, GenerateConfig, LMModelOutput, LanguageGenerator};
+use crate::pipelines::generation_utils::{
+    last_column, option_array2_to_tensor, option_array_to_tensor_f32,
+};
+use crate::pipelines::generation_utils::{
+    Cache, GenerateConfig, GeneratedLogits, LanguageGenerator,
+};
 use crate::{Activation, Config, RustBertError};
+use ndarray::ArrayD;
 use serde::{Deserialize, Serialize};
 use std::borrow::{Borrow, BorrowMut};
-use tch::{nn, Device, Kind, Tensor};
+use std::cmp::max;
+use tch::{nn, Kind, Tensor};
 
 /// # GPT-Neo Pretrained model weight files
 pub struct GptNeoModelResources;
@@ -405,9 +412,7 @@ impl GptNeoModel {
         let mut x: Option<Tensor> = None;
         let mut attention_weights: Option<Tensor>;
 
-        for ((layer_idx, layer), layer_state) in
-            self.layers.iter().enumerate().zip(old_cache.into_iter())
-        {
+        for ((layer_idx, layer), layer_state) in self.layers.iter().enumerate().zip(old_cache) {
             let temp = if let Some(x_value) = &x {
                 layer.forward_t(
                     x_value,
@@ -666,7 +671,7 @@ impl GptNeoGenerator {
         tokenizer: TokenizerOption,
     ) -> Result<GptNeoGenerator, RustBertError> {
         let config_path = generate_config.config_resource.get_local_path()?;
-        let device = generate_config.device;
+        let device: tch::Device = generate_config.device.into();
 
         generate_config.validate();
         let mut var_store = nn::VarStore::new(device);
@@ -710,9 +715,11 @@ impl PrivateLanguageGenerator for GptNeoGenerator {
     fn _get_tokenizer_mut(&mut self) -> &mut TokenizerOption {
         &mut self.tokenizer
     }
-    fn get_device(&self) -> Device {
-        self.var_store.device()
+    fn get_device(&self) -> crate::Device {
+        crate::Device::from(self.var_store.device())
     }
+    #[cfg(feature = "libtorch")]
+    #[cfg(feature = "libtorch")]
     fn get_var_store_mut(&mut self) -> Result<&mut nn::VarStore, RustBertError> {
         Ok(&mut self.var_store)
     }
@@ -744,33 +751,61 @@ impl PrivateLanguageGenerator for GptNeoGenerator {
 
     fn forward_t(
         &self,
-        input_ids: Option<&Tensor>,
+        input_ids: Option<&ndarray::Array2<i64>>,
         layer_past: Cache,
-        attention_mask: Option<&Tensor>,
-        token_type_ids: Option<&Tensor>,
-        position_ids: Option<&Tensor>,
-        input_embeds: Option<&Tensor>,
-        _encoder_outputs: Option<&Tensor>,
-        _decoder_input_ids: Option<&Tensor>,
+        attention_mask: Option<&ndarray::Array2<i64>>,
+        token_type_ids: Option<&ndarray::Array2<i64>>,
+        position_ids: Option<&ndarray::Array2<i64>>,
+        input_embeds: Option<&ndarray::ArrayD<f32>>,
+        _encoder_outputs: Option<&ndarray::ArrayD<f32>>,
+        _decoder_input_ids: Option<&ndarray::Array2<i64>>,
         train: bool,
-    ) -> Result<LMModelOutput, RustBertError> {
+    ) -> Result<GeneratedLogits, RustBertError> {
+        #[cfg(feature = "libtorch")]
+        let (
+            input_ids,
+            attention_mask,
+            token_type_ids,
+            position_ids,
+            input_embeds,
+            _encoder_outputs,
+            _decoder_input_ids,
+        ) = (
+            option_array2_to_tensor(input_ids, self.get_device()),
+            option_array2_to_tensor(attention_mask, self.get_device()),
+            option_array2_to_tensor(token_type_ids, self.get_device()),
+            option_array2_to_tensor(position_ids, self.get_device()),
+            option_array2_to_tensor(_decoder_input_ids, self.get_device()),
+            option_array_to_tensor_f32(input_embeds, self.get_device()),
+            option_array_to_tensor_f32(_encoder_outputs, self.get_device()),
+        );
+        #[cfg(not(feature = "libtorch"))]
+        let (_, _, _, _, _, _, _) = (
+            input_ids,
+            attention_mask,
+            token_type_ids,
+            position_ids,
+            input_embeds,
+            encoder_outputs,
+            decoder_input_ids,
+        );
         let base_model_output = match layer_past {
             Cache::GPTNeoCache(layer_past) => self.model.forward_t(
-                input_ids,
-                input_embeds,
-                token_type_ids,
-                position_ids,
+                input_ids.as_ref(),
+                input_embeds.as_ref(),
+                token_type_ids.as_ref(),
+                position_ids.as_ref(),
                 layer_past,
-                attention_mask,
+                attention_mask.as_ref(),
                 train,
             ),
             Cache::None => self.model.forward_t(
-                input_ids,
-                input_embeds,
-                token_type_ids,
-                position_ids,
+                input_ids.as_ref(),
+                input_embeds.as_ref(),
+                token_type_ids.as_ref(),
+                position_ids.as_ref(),
                 None,
-                attention_mask,
+                attention_mask.as_ref(),
                 train,
             ),
             _ => {
@@ -780,30 +815,38 @@ impl PrivateLanguageGenerator for GptNeoGenerator {
             }
         }?;
 
-        Ok(LMModelOutput {
-            lm_logits: base_model_output.lm_logits,
+        Ok(GeneratedLogits {
+            lm_logits: crate::common::tensor_conversion::tensor_to_array_f32(
+                &base_model_output.lm_logits,
+            )?,
             cache: Cache::GPTNeoCache(base_model_output.next_cache),
         })
     }
     fn prepare_inputs_for_generation<'a>(
         &self,
-        input_ids: Tensor,
-        _encoder_outputs: Option<&'a Tensor>,
+        input_ids: ndarray::Array2<i64>,
+        _encoder_outputs: Option<&'a ArrayD<f32>>,
         past: Cache,
-        attention_mask: Tensor,
+        attention_mask: ndarray::Array2<i64>,
     ) -> PreparedInput<'a> {
-        let position_ids = (attention_mask.totype(Kind::Int64).cumsum(-1, Kind::Int64) - 1)
-            .masked_fill(&attention_mask.eq(0), 1);
+        let mut position_ids = ndarray::Array2::<i64>::zeros(attention_mask.raw_dim());
+        for row in 0..attention_mask.nrows() {
+            let mut cumulative = 0i64;
+            for col in 0..attention_mask.ncols() {
+                cumulative += attention_mask[[row, col]];
+                position_ids[[row, col]] = max(cumulative - 1, 0);
+            }
+        }
 
         match past {
             Cache::GPTNeoCache(past) => {
                 if past.is_some() {
                     PreparedInput {
-                        prepared_input: Some(input_ids.select(1, -1).unsqueeze(-1)),
+                        prepared_input: Some(last_column(&input_ids)),
                         prepared_attention_mask: Some(attention_mask),
                         prepared_encoder_output: None,
                         prepared_decoder_input: None,
-                        prepared_position_ids: Some(position_ids.select(1, -1).unsqueeze(-1)),
+                        prepared_position_ids: Some(last_column(&position_ids)),
                         prepared_past: Cache::GPTNeoCache(past),
                     }
                 } else {
@@ -832,15 +875,22 @@ impl PrivateLanguageGenerator for GptNeoGenerator {
     fn reorder_cache(
         &self,
         past: &mut Cache,
-        _encoder_outputs: Option<Tensor>,
-        beam_indices: &Tensor,
-    ) -> Option<Tensor> {
+        _encoder_outputs: Option<ArrayD<f32>>,
+        beam_indices: &[i64],
+    ) -> Option<ArrayD<f32>> {
+        #[cfg(feature = "libtorch")]
+        let beam_indices = Tensor::from_slice(beam_indices).to_device(self.get_device().into());
+        #[cfg(feature = "libtorch")]
+        let _encoder_outputs_tensor = _encoder_outputs.map(|output| {
+            crate::common::tensor_conversion::array_to_tensor_f32(&output, self.get_device().into())
+                .expect("Error converting encoder output")
+        });
         match past {
             Cache::GPTNeoCache(cached_decoder_state) => match cached_decoder_state {
                 Some(old_cache) => {
                     for layer_state in old_cache.iter_mut() {
                         if layer_state.is_some() {
-                            layer_state.as_mut().unwrap().reorder_cache(beam_indices)
+                            layer_state.as_mut().unwrap().reorder_cache(&beam_indices)
                         };
                     }
                     None

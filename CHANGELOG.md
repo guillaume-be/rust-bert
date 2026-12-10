@@ -5,6 +5,126 @@ on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- (BREAKING) No inference backend is enabled by default anymore. The default
+  feature set is now `["remote", "default-tls"]`; `libtorch` or `onnx` must be
+  selected explicitly (enabling neither is a compile error).
+- (BREAKING) Reorganized the cargo features around an explicit
+  `backend`/`backend-option` naming scheme. Backend-specific options are now
+  prefixed with the backend they belong to, and the previous names were removed
+  (no aliases):
+  - `cuda` -> `onnx-cuda` (still implies `onnx`; there is no libtorch CUDA
+    feature, as LibTorch CUDA support is selected by the linked libtorch build,
+    not at compile time),
+  - `download-libtorch` -> `libtorch-download`,
+  - `doc-only` -> `libtorch-doc-only`,
+  - `all-tests` -> `slow-tests`.
+- The `remote` feature now requires a TLS backend: enabling `remote` without
+  `default-tls` or `rustls-tls` is a compile error instead of a silent runtime
+  failure.
+- Automatic LibTorch download is no longer forced on by the `tch` dependency;
+  it is enabled only through the `libtorch-download` feature.
+
+### Documentation
+
+- Enabled the `onnx` feature for docs.rs so the ONNX module is documented.
+- De-duplicated the ONNX export notes. The full text now lives in the
+  [`onnx` module](https://docs.rs/rust-bert/latest/rust_bert/pipelines/onnx/index.html)
+  docs; the README keeps a short section with the `ONNXModelResources` snippet,
+  and the crate docs link to both.
+- The README is now the single source for the ready-to-use pipelines,
+  benchmarks, model-weight loading, citation and acknowledgements; the crate
+  docs link to it instead of duplicating the content.
+- The README examples are compiled by `cargo test --doc`: the README is pulled
+  in through a `#[cfg(doctest)]` holder, so the examples remain single-sourced
+  while still being checked, without being duplicated in the rendered docs.
+- Proofreading pass: `Pytorch` -> `PyTorch`, `prepare the date` -> `data`,
+  `RemoteResources` -> `RemoteResource`, `Hugging face's` -> `Hugging Face's`.
+
+## [0.25.0] - 2026-10-08
+
+### Fixed
+
+- Fixed the feature matrix so every backend combination compiles: the crate
+  previously failed to build with `onnx` but without `remote` (ungated
+  `RemoteResource` imports in the POS tagging pipeline, and the sentence
+  embeddings ONNX encoder block unnecessarily gated on `remote`) and with
+  `libtorch` but without `remote` (mismatched cfg on `TranslationResources`).
+  ONNX-only builds now work with local model resources, without the
+  `remote` feature.
+
+- Fixed an inverted attention mask in the sentence embeddings pipeline
+  (padded positions were attended instead of real tokens), affecting all
+  batched sentence embeddings and keywords extraction results.
+- Fixed a row/column swap in the keywords extraction maximal-margin-relevance
+  and max-sum scorers.
+- (BREAKING) The T5 configuration is now available without the `libtorch`
+  feature (extracted to `rust_bert::t5::config`), enabling ONNX T5 models.
+- Zero-shot classification ONNX models now read the contradiction / entailment
+  logit positions from the model configuration `id2label` mapping instead of
+  assuming a fixed order.
+- Fixed an off-by-one in decoder-only generation position ids (positions were
+  shifted by one, degrading generation quality).
+- Fixed rotated tensor conversions in the T5 / BART / MBart / M2M100 / LongT5 /
+  ProphetNet generation forward passes (encoder outputs and decoder inputs
+  were swapped, breaking encoder-decoder generation on the LibTorch backend).
+- Fixed beam search in the shared generation driver: the top-k is now taken
+  jointly over all beams of a batch element (instead of per beam), decoder-only
+  inputs and attention masks are tiled across beams, and encoder-decoder
+  attention masks follow the beam selection. Beam search output matches the
+  reference implementation for all model suites (GPT2, BART, T5, Marian, MBart,
+  M2M100, LongT5, GPT-Neo, GPT-J, OpenAI GPT, Reformer, ProphetNet).
+- Fixed batch-element bookkeeping in beam search: candidate entries were still
+  pushed for finished batch elements, growing the beam rows past
+  `batch * num_beams` and leaking completed hypotheses from one batch element
+  into another's output (visible with Marian multi-sentence translation).
+- The flattened beam-search candidate index is now split by the model's actual
+  logits width, and exact score ties are broken by lowest index (mirroring
+  `torch.topk`).
+- Re-enabled `xlnet_generation_beam_search`: XLNet's generation-time
+  permutation mask and target mapping are rebuilt in its forward pass from the
+  prepared input shape instead of being carried through the 2-D
+  `PreparedInput`.
+
+
+## [0.24.0] - 2026-10-08
+
+### Added
+
+- The `tch` (LibTorch) dependency is now optional behind the `libtorch` feature (enabled by
+  default). The crate can be built and used with the ONNX Runtime backend only via
+  `default-features = false, features = ["onnx"]`: every pipeline (sequence and token
+  classification, question answering, zero-shot classification, sentiment analysis, NER,
+  POS tagging, masked language model, text generation, conversation, summarization,
+  translation, sentence embeddings and keywords extraction) is available without LibTorch.
+- Addition of a `cuda` feature enabling the CUDA execution provider for onnxruntime
+  (`ort/cuda`).
+- A compile-time error is now raised when no inference backend (`libtorch` or `onnx`) is
+  enabled.
+- Addition of a backend-neutral `rust_bert::Device` enum used by all pipeline and model
+  configurations.
+
+### Changed
+
+- (BREAKING) Upgraded the ONNX backend to `ort` 2.0 (`2.0.0-rc.13`, requiring onnxruntime
+  >= 1.17).
+- (BREAKING) The text generation driver (greedy/beam search, sampling, repetition
+  penalties, ...) is now implemented on top of `ndarray` and shared by both backends.
+  Signatures that previously exposed `tch::Tensor` now use `ndarray` types: e.g.
+  `generate_from_ids_and_past` takes `Array2<i64>` inputs, sentence embeddings expose
+  `encode_arrays`/`tokenize_arrays`, and `PrefixAllowedFunction` is now
+  `&dyn Fn(i64, &[i64]) -> Vec<i64>`. `LanguageGenerator` implementations now return
+  backend-neutral `GeneratedLogits`/`LMLogitsWithoutLoss` outputs; the `Tensor`-based
+  `LMModelOutput` remains available under the `libtorch` feature.
+- (BREAKING) Model configurations exposing a `kind` (weight precision) field are only
+  available under the `libtorch` feature.
+- Configuration structures and resources presets were extracted to dedicated `config.rs`
+  modules, available without LibTorch, for all architectures usable with ONNX.
+- Pipeline modules and their default model presets are no longer compiled out when the
+  `libtorch` feature is disabled; torch-only architectures (BART, Marian, T5, ...)
+  remain behind the `libtorch` feature.
+
 ## [0.23.0] - 2024-01-20
 
 ## Changed

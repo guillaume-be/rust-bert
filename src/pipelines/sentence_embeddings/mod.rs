@@ -19,7 +19,7 @@
 //!
 //! # fn main() -> anyhow::Result<()> {
 //! let model = SentenceEmbeddingsBuilder::local("local/path/to/distiluse-base-multilingual-cased")
-//!     .with_device(tch::Device::cuda_if_available())
+//!     .with_device(rust_bert::Device::cuda_if_available())
 //!     .create_model()?;
 //!
 //! let sentences = ["This is an example sentence", "Each sentence is converted"];
@@ -40,10 +40,9 @@ pub use config::{
     SentenceEmbeddingsModulesConfig, SentenceEmbeddingsSentenceBertConfig,
     SentenceEmbeddingsTokenizerConfig,
 };
-pub use pipeline::{
-    SentenceEmbeddingsModel, SentenceEmbeddingsModelOutput, SentenceEmbeddingsOption,
-    SentenceEmbeddingsTokenizerOutput,
-};
+pub use pipeline::{SentenceEmbeddingsModel, SentenceEmbeddingsOption};
+#[cfg(feature = "libtorch")]
+pub use pipeline::{SentenceEmbeddingsModelOutput, SentenceEmbeddingsTokenizerOutput};
 
 pub use resources::{
     SentenceEmbeddingsConfigResources, SentenceEmbeddingsDenseConfigResources,

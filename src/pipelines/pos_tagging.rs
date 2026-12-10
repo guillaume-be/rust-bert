@@ -87,19 +87,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::pipelines::common::TokenizerOption;
 #[cfg(feature = "remote")]
-use {
-    crate::{
-        mobilebert::{
-            MobileBertConfigResources, MobileBertModelResources, MobileBertVocabResources,
-        },
-        pipelines::{
-            common::{ModelResource, ModelType},
-            token_classification::LabelAggregationOption,
-        },
-        resources::RemoteResource,
-    },
-    tch::Device,
+use crate::pipelines::token_classification::LabelAggregationOption;
+#[cfg(feature = "remote")]
+use crate::Device;
+#[cfg(feature = "remote")]
+use crate::pipelines::common::{ModelResource, ModelType};
+#[cfg(feature = "remote")]
+use crate::mobilebert::{
+    MobileBertConfigResources, MobileBertModelResources, MobileBertVocabResources,
 };
+#[cfg(feature = "remote")]
+use crate::resources::RemoteResource;
 
 #[derive(Debug, Serialize, Deserialize)]
 /// # Part of Speech tag
@@ -138,6 +136,7 @@ impl Default for POSConfig {
                 strip_accents: Some(true),
                 add_prefix_space: None,
                 device: Device::cuda_if_available(),
+                #[cfg(feature = "libtorch")]
                 kind: None,
                 label_aggregation_function: LabelAggregationOption::First,
                 batch_size: 64,

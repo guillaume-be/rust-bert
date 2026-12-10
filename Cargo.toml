@@ -1,6 +1,6 @@
 [package]
 name = "rust-bert"
-version = "0.23.0"
+version = "0.25.0"
 authors = ["Guillaume Becquin <guillaume.becquin@gmail.com>"]
 edition = "2018"
 description = "Ready-to-use NLP pipelines and language models"
@@ -27,56 +27,80 @@ crate-type = ["lib"]
 [[bin]]
 name = "convert-tensor"
 path = "src/convert-tensor.rs"
+required-features = ["libtorch"]
 doc = false
 
 [[bench]]
 name = "sst2_benchmark"
 harness = false
+required-features = ["libtorch"]
 
 [[bench]]
 name = "squad_benchmark"
 harness = false
+required-features = ["libtorch"]
 
 [[bench]]
 name = "summarization_benchmark"
 harness = false
+required-features = ["libtorch"]
 
 [[bench]]
 name = "translation_benchmark"
 harness = false
+required-features = ["libtorch"]
 
 [[bench]]
 name = "generation_benchmark"
 harness = false
+required-features = ["libtorch"]
 
 [[bench]]
 name = "tensor_operations_benchmark"
 harness = false
+required-features = ["libtorch"]
 
 [[bench]]
 name = "token_classification_benchmark"
 harness = false
+required-features = ["libtorch"]
 
 [profile.bench]
 opt-level = 3
 
 [features]
+# Default configuration: remote model resources + TLS. No inference backend is
+# enabled by default; enable `libtorch` and/or `onnx` explicitly.
 default = ["remote", "default-tls"]
-doc-only = ["tch/doc-only"]
-all-tests = []
+
+# Inference backends (at least one required; enforced in src/lib.rs)
+libtorch = ["dep:tch"]
+onnx = ["dep:ort"]
+
+# LibTorch backend options
+libtorch-download = ["libtorch", "tch/download-libtorch"]
+libtorch-doc-only = ["libtorch", "tch/doc-only"]
+
+# ONNX Runtime backend options
+onnx-cuda = ["onnx", "ort/cuda"]
+
+# Remote model resources (download + local cache)
 remote = ["cached-path", "dirs", "lazy_static"]
-download-libtorch = ["tch/download-libtorch"]
-onnx = ["ort", "ndarray"]
-rustls-tls = ["cached-path/rustls-tls"]
 default-tls = ["cached-path/default-tls"]
+rustls-tls = ["cached-path/rustls-tls"]
+
+# Tokenizers
 hf-tokenizers = ["tokenizers"]
 
+# Test-only
+slow-tests = []
+
 [package.metadata.docs.rs]
-features = ["doc-only"]
+features = ["libtorch-doc-only", "onnx"]
 
 [dependencies]
 rust_tokenizers = "8.1.1"
-tch = { version = "0.17.0", features = ["download-libtorch"] }
+tch = { version = "0.17.0", optional = true }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 ordered-float = "5"
@@ -84,14 +108,20 @@ uuid = { version = "1", features = ["v4"] }
 thiserror = "2"
 half = "2"
 regex = "1.11"
+rand = "0.9"
 
 cached-path = { version = "0.8", default-features = false, optional = true }
 dirs = { version = "6", optional = true }
 lazy_static = { version = "1", optional = true }
-ort = { version = "1.16.3", optional = true, default-features = false, features = [
+ort = { version = "=2.0.0-rc.13", optional = true, default-features = false, features = [
+    "std",
     "half",
+    "ndarray",
+    "download-binaries",
+    "copy-dylibs",
+    "tls-rustls",
 ] }
-ndarray = { version = "0.15", optional = true }
+ndarray = { version = "0.17" }
 tokenizers = { version = "0.21", optional = true, default-features = false, features = [
     "onig",
 ] }
@@ -107,7 +137,12 @@ tracing-subscriber = { version = "0.3", default-features = false, features = [
     "env-filter",
     "fmt",
 ] }
-ort = { version = "1.16.3", features = ["load-dynamic"] }
+ort = { version = "=2.0.0-rc.13", default-features = false, features = [
+    "std",
+    "half",
+    "ndarray",
+    "load-dynamic",
+] }
 
 [[example]]
 name = "onnx-masked-lm"
@@ -135,4 +170,129 @@ required-features = ["onnx"]
 
 [[example]]
 name = "generation_gpt2_hf_tokenizers"
-required-features = ["hf-tokenizers"]
+required-features = ["libtorch", "remote", "hf-tokenizers"]
+
+[[example]]
+name = "async-sentiment"
+path = "examples/async-sentiment.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "codebert"
+path = "examples/codebert.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "generation_reformer"
+path = "examples/generation_reformer.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "keyword_extraction"
+path = "examples/keyword_extraction.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "natural_language_inference_deberta"
+path = "examples/natural_language_inference_deberta.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "question_answering_squad"
+path = "examples/question_answering_squad.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "sentiment_analysis"
+path = "examples/sentiment_analysis.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "sentence_embeddings_local"
+path = "examples/sentence_embeddings_local.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "sequence_classification_multilabel"
+path = "examples/sequence_classification_multilabel.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "summarization_bart"
+path = "examples/summarization_bart.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "summarization_prophetnet"
+path = "examples/summarization_prophetnet.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "summarization_t5"
+path = "examples/summarization_t5.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "translation_m2m100"
+path = "examples/translation_m2m100.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "translation_marian"
+path = "examples/translation_marian.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "translation_mbart"
+path = "examples/translation_mbart.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "translation_t5"
+path = "examples/translation_t5.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "zero_shot_classification"
+path = "examples/zero_shot_classification.rs"
+required-features = ["libtorch", "remote"]
+
+[[example]]
+name = "question_answering"
+path = "examples/question_answering.rs"
+required-features = ["libtorch", "remote"]
+
+[[example]]
+name = "sentiment_analysis_sst2"
+path = "examples/sentiment_analysis_sst2.rs"
+required-features = ["libtorch", "remote"]
+
+[[example]]
+name = "sentence_embeddings"
+path = "examples/sentence_embeddings.rs"
+required-features = ["libtorch", "remote"]
+
+[[example]]
+name = "buffer_resource"
+path = "examples/buffer_resource.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "generation_gpt_neo"
+path = "examples/generation_gpt_neo.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "summarization_pegasus"
+path = "examples/summarization_pegasus.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "generation_gptj"
+path = "examples/generation_gptj.rs"
+required-features = ["libtorch"]
+
+[[example]]
+name = "translation_builder"
+path = "examples/translation_builder.rs"
+required-features = ["libtorch", "remote"]

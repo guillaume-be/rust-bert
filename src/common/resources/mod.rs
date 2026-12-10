@@ -26,11 +26,14 @@ use crate::common::error::RustBertError;
 pub use buffer::BufferResource;
 pub use local::LocalResource;
 use std::fmt::Debug;
+#[cfg(feature = "libtorch")]
 use std::ops::DerefMut;
 use std::path::PathBuf;
 use std::sync::RwLockWriteGuard;
+#[cfg(feature = "libtorch")]
 use tch::nn::VarStore;
-use tch::{Device, Kind};
+#[cfg(feature = "libtorch")]
+use tch::Kind;
 
 pub enum Resource<'a> {
     PathBuf(PathBuf),
@@ -69,24 +72,25 @@ pub trait ResourceProvider: Debug + Send + Sync {
     /// ```no_run
     /// use rust_bert::resources::{BufferResource, LocalResource, ResourceProvider};
     /// ```
-    fn get_resource(&self) -> Result<Resource, RustBertError>;
+    fn get_resource(&self) -> Result<Resource<'_>, RustBertError>;
 }
 
 impl<T: ResourceProvider + ?Sized> ResourceProvider for Box<T> {
     fn get_local_path(&self) -> Result<PathBuf, RustBertError> {
         T::get_local_path(self)
     }
-    fn get_resource(&self) -> Result<Resource, RustBertError> {
+    fn get_resource(&self) -> Result<Resource<'_>, RustBertError> {
         T::get_resource(self)
     }
 }
 
 /// Load the provided `VarStore` with model weights from the provided `ResourceProvider`
+#[cfg(feature = "libtorch")]
 pub fn load_weights(
     rp: &(impl ResourceProvider + ?Sized),
     vs: &mut VarStore,
     kind: Option<Kind>,
-    device: Device,
+    device: tch::Device,
 ) -> Result<(), RustBertError> {
     match rp.get_resource()? {
         Resource::Buffer(mut data) => vs.load_from_stream(std::io::Cursor::new(data.deref_mut())),
@@ -98,6 +102,7 @@ pub fn load_weights(
 
 #[cfg(feature = "remote")]
 mod remote;
+#[cfg(feature = "libtorch")]
 use crate::pipelines::common::cast_var_store;
 #[cfg(feature = "remote")]
 pub use remote::RemoteResource;

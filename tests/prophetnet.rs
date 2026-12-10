@@ -1,3 +1,4 @@
+#![cfg(feature = "libtorch")]
 use rust_bert::pipelines::summarization::{SummarizationConfig, SummarizationModel};
 
 use rust_bert::pipelines::common::{ModelResource, ModelType};
@@ -5,7 +6,6 @@ use rust_bert::prophetnet::{
     ProphetNetConfigResources, ProphetNetModelResources, ProphetNetVocabResources,
 };
 use rust_bert::resources::RemoteResource;
-use tch::Device;
 
 #[test]
 fn prophetnet_summarization_greedy() -> anyhow::Result<()> {
@@ -29,7 +29,7 @@ fn prophetnet_summarization_greedy() -> anyhow::Result<()> {
         length_penalty: 1.2,
         num_beams: 4,
         no_repeat_ngram_size: 3,
-        device: Device::cuda_if_available(),
+        device: rust_bert::Device::cuda_if_available(),
         ..Default::default()
     };
     let summarization_model = SummarizationModel::new(summarization_config)?;

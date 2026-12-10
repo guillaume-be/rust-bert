@@ -14,17 +14,23 @@ use std::borrow::Borrow;
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use tch::{nn, Device, Kind, Tensor};
+use tch::{nn, Kind, Tensor};
 
 use crate::pipelines::common::{ModelType, TokenizerOption};
 use crate::pipelines::generation_utils::private_generation_utils::{
     PreparedInput, PrivateLanguageGenerator,
 };
-use crate::pipelines::generation_utils::{Cache, GenerateConfig, LMModelOutput, LanguageGenerator};
+use crate::pipelines::generation_utils::{
+    last_column, option_array2_to_tensor, option_array_to_tensor_f32,
+};
+use crate::pipelines::generation_utils::{
+    Cache, GenerateConfig, GeneratedLogits, LanguageGenerator,
+};
 use crate::prophetnet::attention::LayerState;
 use crate::prophetnet::decoder::ProphetNetDecoder;
 use crate::prophetnet::encoder::ProphetNetEncoder;
 use crate::{Activation, Config, RustBertError};
+use ndarray::ArrayD;
 
 /// # ProphetNet Pretrained model weight files
 pub struct ProphetNetModelResources;
@@ -913,7 +919,7 @@ impl ProphetNetConditionalGenerator {
         tokenizer: TokenizerOption,
     ) -> Result<ProphetNetConditionalGenerator, RustBertError> {
         let config_path = generate_config.config_resource.get_local_path()?;
-        let device = generate_config.device;
+        let device: tch::Device = generate_config.device.into();
 
         generate_config.validate();
         let mut var_store = nn::VarStore::new(device);
@@ -957,9 +963,11 @@ impl PrivateLanguageGenerator for ProphetNetConditionalGenerator {
     fn _get_tokenizer_mut(&mut self) -> &mut TokenizerOption {
         &mut self.tokenizer
     }
-    fn get_device(&self) -> Device {
-        self.var_store.device()
+    fn get_device(&self) -> crate::Device {
+        crate::Device::from(self.var_store.device())
     }
+    #[cfg(feature = "libtorch")]
+    #[cfg(feature = "libtorch")]
     fn get_var_store_mut(&mut self) -> Result<&mut nn::VarStore, RustBertError> {
         Ok(&mut self.var_store)
     }
@@ -990,35 +998,63 @@ impl PrivateLanguageGenerator for ProphetNetConditionalGenerator {
 
     fn forward_t(
         &self,
-        input_ids: Option<&Tensor>,
+        input_ids: Option<&ndarray::Array2<i64>>,
         cache: Cache,
-        attention_mask: Option<&Tensor>,
-        _token_type_ids: Option<&Tensor>,
-        _position_ids: Option<&Tensor>,
-        input_embeds: Option<&Tensor>,
-        encoder_outputs: Option<&Tensor>,
-        decoder_input_ids: Option<&Tensor>,
+        attention_mask: Option<&ndarray::Array2<i64>>,
+        _token_type_ids: Option<&ndarray::Array2<i64>>,
+        _position_ids: Option<&ndarray::Array2<i64>>,
+        input_embeds: Option<&ndarray::ArrayD<f32>>,
+        encoder_outputs: Option<&ndarray::ArrayD<f32>>,
+        decoder_input_ids: Option<&ndarray::Array2<i64>>,
         train: bool,
-    ) -> Result<LMModelOutput, RustBertError> {
+    ) -> Result<GeneratedLogits, RustBertError> {
+        #[cfg(feature = "libtorch")]
+        let (
+            input_ids,
+            attention_mask,
+            _token_type_ids,
+            _position_ids,
+            input_embeds,
+            encoder_outputs,
+            decoder_input_ids,
+        ) = (
+            option_array2_to_tensor(input_ids, self.get_device()),
+            option_array2_to_tensor(attention_mask, self.get_device()),
+            option_array2_to_tensor(_token_type_ids, self.get_device()),
+            option_array2_to_tensor(_position_ids, self.get_device()),
+            option_array_to_tensor_f32(input_embeds, self.get_device()),
+            option_array_to_tensor_f32(encoder_outputs, self.get_device()),
+            option_array2_to_tensor(decoder_input_ids, self.get_device()),
+        );
+        #[cfg(not(feature = "libtorch"))]
+        let (_, _, _, _, _, _, _) = (
+            input_ids,
+            attention_mask,
+            token_type_ids,
+            position_ids,
+            input_embeds,
+            encoder_outputs,
+            decoder_input_ids,
+        );
         let base_model_output = match cache {
             Cache::ProphetNetCache(cached_layer_states) => self.model.forward_t(
-                input_ids,
-                attention_mask,
-                input_embeds,
-                decoder_input_ids,
+                input_ids.as_ref(),
+                attention_mask.as_ref(),
+                input_embeds.as_ref(),
+                decoder_input_ids.as_ref(),
                 None,
-                encoder_outputs,
+                encoder_outputs.as_ref(),
                 cached_layer_states,
                 None,
                 train,
             )?,
             Cache::None => self.model.forward_t(
-                input_ids,
-                attention_mask,
-                input_embeds,
-                decoder_input_ids,
+                input_ids.as_ref(),
+                attention_mask.as_ref(),
+                input_embeds.as_ref(),
+                decoder_input_ids.as_ref(),
                 None,
-                encoder_outputs,
+                encoder_outputs.as_ref(),
                 None,
                 None,
                 train,
@@ -1030,33 +1066,55 @@ impl PrivateLanguageGenerator for ProphetNetConditionalGenerator {
             }
         };
 
-        Ok(LMModelOutput {
-            lm_logits: base_model_output.logits,
+        Ok(GeneratedLogits {
+            lm_logits: crate::common::tensor_conversion::tensor_to_array_f32(
+                &base_model_output.logits,
+            )?,
             cache: Cache::ProphetNetCache(base_model_output.next_decoder_cache),
         })
     }
 
-    fn encode(&self, input_ids: &Tensor, attention_mask: Option<&Tensor>) -> Option<Tensor> {
-        Some(
-            self.model
-                .encode(Some(input_ids), attention_mask, None)
-                .unwrap(),
-        )
+    fn encode(
+        &self,
+        input_ids: &ndarray::Array2<i64>,
+        attention_mask: Option<&ndarray::Array2<i64>>,
+    ) -> Option<ArrayD<f32>> {
+        #[cfg(feature = "libtorch")]
+        {
+            let input_ids_tensor = option_array2_to_tensor(Some(input_ids), self.get_device())?;
+            let attention_mask_tensor = option_array2_to_tensor(attention_mask, self.get_device());
+            let encoded = self
+                .model
+                .encode(
+                    Some(&input_ids_tensor),
+                    attention_mask_tensor.as_ref(),
+                    None,
+                )
+                .unwrap();
+            Some(
+                crate::common::tensor_conversion::tensor_to_array_f32(&encoded)
+                    .expect("Error converting encoder output"),
+            )
+        }
+        #[cfg(not(feature = "libtorch"))]
+        {
+            None
+        }
     }
 
     fn prepare_inputs_for_generation<'a>(
         &self,
-        input_ids: Tensor,
-        encoder_outputs: Option<&'a Tensor>,
+        input_ids: ndarray::Array2<i64>,
+        encoder_outputs: Option<&'a ArrayD<f32>>,
         past: Cache,
-        attention_mask: Tensor,
+        attention_mask: ndarray::Array2<i64>,
     ) -> PreparedInput<'a> {
         match past {
             Cache::ProphetNetCache(past) => PreparedInput {
                 prepared_input: None,
                 prepared_attention_mask: Some(attention_mask),
                 prepared_encoder_output: encoder_outputs,
-                prepared_decoder_input: Some(input_ids.narrow(1, -1, 1)),
+                prepared_decoder_input: Some(last_column(&input_ids)),
                 prepared_position_ids: None,
                 prepared_past: Cache::ProphetNetCache(past),
             },
@@ -1075,10 +1133,22 @@ impl PrivateLanguageGenerator for ProphetNetConditionalGenerator {
     fn reorder_cache(
         &self,
         past: &mut Cache,
-        encoder_outputs: Option<Tensor>,
-        beam_indices: &Tensor,
-    ) -> Option<Tensor> {
-        let encoder_outputs = encoder_outputs.map(|value| value.index_select(0, beam_indices));
+        encoder_outputs: Option<ArrayD<f32>>,
+        beam_indices: &[i64],
+    ) -> Option<ArrayD<f32>> {
+        #[cfg(feature = "libtorch")]
+        let beam_indices = Tensor::from_slice(beam_indices).to_device(self.get_device().into());
+        #[cfg(feature = "libtorch")]
+        let encoder_outputs_tensor = encoder_outputs.map(|output| {
+            crate::common::tensor_conversion::array_to_tensor_f32(&output, self.get_device().into())
+                .expect("Error converting encoder output")
+        });
+        let encoder_outputs = encoder_outputs_tensor.map(|value| {
+            crate::common::tensor_conversion::tensor_to_array_f32(
+                &value.index_select(0, &beam_indices),
+            )
+            .expect("Error converting encoder output")
+        });
         match past {
             Cache::ProphetNetCache(old_cache_option) => {
                 if let Some(old_cache) = old_cache_option {
@@ -1087,13 +1157,13 @@ impl PrivateLanguageGenerator for ProphetNetConditionalGenerator {
                             self_layer_state
                                 .as_mut()
                                 .unwrap()
-                                .reorder_cache(beam_indices)
+                                .reorder_cache(&beam_indices)
                         };
                         if encoder_layer_state.is_some() {
                             encoder_layer_state
                                 .as_mut()
                                 .unwrap()
-                                .reorder_cache(beam_indices)
+                                .reorder_cache(&beam_indices)
                         };
                     }
                 }

@@ -1,3 +1,4 @@
+#![cfg(feature = "libtorch")]
 use rust_bert::m2m_100::{
     M2M100Config, M2M100ConfigResources, M2M100MergesResources, M2M100Model, M2M100ModelResources,
     M2M100SourceLanguages, M2M100TargetLanguages, M2M100VocabResources,
@@ -84,7 +85,7 @@ fn m2m100_translation() -> anyhow::Result<()> {
         Some(merges_resource),
         source_languages,
         target_languages,
-        Device::cuda_if_available(),
+        rust_bert::Device::cuda_if_available(),
     );
     let model = TranslationModel::new(translation_config)?;
 

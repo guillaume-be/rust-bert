@@ -3,51 +3,47 @@ use crate::pipelines::onnx::config::{
     ONNXEnvironmentConfig, ATTENTION_MASK_NAME, END_LOGITS, INPUT_EMBEDS, INPUT_IDS_NAME,
     LAST_HIDDEN_STATE, LOGITS, POSITION_IDS, START_LOGITS, TOKEN_TYPE_IDS,
 };
-use crate::pipelines::onnx::conversion::{array_to_ort, ort_tensor_to_tch, tch_tensor_to_ndarray};
+use crate::pipelines::onnx::conversion::{ort_output_to_array_f32, ONNXInput};
 use crate::RustBertError;
-use ort::{Environment, Session};
+use ndarray::{ArrayD, IxDyn};
+use ort::session::Session;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
-use tch::Tensor;
+use std::sync::Mutex;
 
 /// # ONNX Encoder model
 /// Container for an ONNX encoder model and the corresponding session. Can be used individually for
 /// pure-encoder models (e.g. BERT) or as part of encoder/decoder architectures.
 pub struct ONNXEncoder {
-    session: Session,
+    session: Mutex<Session>,
     name_mapping: InputOutputNameMapping,
 }
 
 impl ONNXEncoder {
     /// Create a new `ONNXEncoder`. Requires a pointer to the model file for
-    /// the encoder, a reference to an environment and an ONNX environment configuration.
+    /// the encoder and an ONNX environment configuration.
     ///
     /// # Example
     ///
     /// ```no_run
-    /// use ort::Environment;
     /// use rust_bert::pipelines::onnx::config::ONNXEnvironmentConfig;
     /// use rust_bert::pipelines::onnx::ONNXEncoder;
     /// use std::path::PathBuf;
-    /// use std::sync::Arc;
-    /// let environment = Arc::new(Environment::default());
     /// let onnx_config = ONNXEnvironmentConfig::default();
     /// let model_file = PathBuf::from("path/to/model.onnx");
     ///
-    /// let encoder = ONNXEncoder::new(model_file, &environment, &onnx_config).unwrap();
+    /// let encoder = ONNXEncoder::new(model_file, &onnx_config).unwrap();
     /// ```
     pub fn new(
         model_file: PathBuf,
-        environment: &Arc<Environment>,
         onnx_config: &ONNXEnvironmentConfig,
     ) -> Result<Self, RustBertError> {
         let session = onnx_config
-            .get_session_builder(environment)?
-            .with_model_from_file(model_file)?;
+            .get_session_builder()?
+            .commit_from_file(model_file)?;
         let name_mapping = get_input_output_mapping(&session);
         Ok(Self {
-            session,
+            session: Mutex::new(session),
             name_mapping,
         })
     }
@@ -59,7 +55,7 @@ impl ONNXEncoder {
     ///
     /// # Arguments
     ///
-    /// * `input_ids` - Optional input tensor of shape (*batch size*, *sequence_length*). If None, pre-computed embeddings must be provided (see `input_embeds`)
+    /// * `input_ids` - Optional input array of shape (*batch size*, *sequence_length*). If None, pre-computed embeddings must be provided (see `input_embeds`)
     /// * `attention_mask` - Optional mask of shape (*batch size*, *sequence_length*). Masked position have value 0, non-masked value 1. If None set to 1
     /// * `token_type_ids` - Optional segment id of shape (*batch size*, *sequence_length*). Convention is value of 0 for the first sentence (incl. *SEP*) and 1 for the second sentence. If None set to 0.
     /// * `position_ids` - Optional position ids of shape (*batch size*, *sequence_length*). If None, will be incremented from 0.
@@ -68,118 +64,76 @@ impl ONNXEncoder {
     /// # Returns
     ///
     /// * `ONNXEncoderModelOutput` containing:
-    ///   - `last_hidden_state` - Optional `Tensor` of shape (*batch size*, *sequence_length*, *hidden_size*)
-    ///   - `logits` - Optional `Tensor` of shape (*batch size*, *num_labels*)
-    ///   - `start_logits` - Optional `Tensor` of shape (*batch size*, *sequence_length*) containing the logits for start of the answer
-    ///   - `end_logits` - Optional `Tensor` of shape (*batch size*, *sequence_length*) containing the logits for end of the answer
-    ///   - `hidden_states` - `Option<Vec<Tensor>>` of length *num_hidden_layers* with shape (*batch size*, *sequence_length*, *hidden_size*)
-    ///   - `attentions` - `Option<Vec<Tensor>>` of length *num_hidden_layers* with shape (*batch size*, *sequence_length*, *hidden_size*)
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use rust_bert::bert::{BertModel, BertConfig, BertEmbeddings};
-    /// # use tch::{nn, Device, Tensor, no_grad, Kind};
-    /// # use rust_bert::Config;
-    /// # use std::path::Path;
-    /// # let config_path = Path::new("path/to/config.json");
-    /// # let device = Device::Cpu;
-    /// # let vs = nn::VarStore::new(device);
-    /// # let config = BertConfig::from_file(config_path);
-    /// # let bert_model: BertModel<BertEmbeddings> = BertModel::new(&vs.root(), &config);
-    /// let (batch_size, sequence_length) = (64, 128);
-    /// let input_tensor = Tensor::rand(&[batch_size, sequence_length], (Kind::Int64, device));
-    /// let mask = Tensor::zeros(&[batch_size, sequence_length], (Kind::Int64, device));
-    /// let token_type_ids = Tensor::zeros(&[batch_size, sequence_length], (Kind::Int64, device));
-    /// let position_ids = Tensor::arange(sequence_length, (Kind::Int64, device))
-    ///  .expand(&[batch_size, sequence_length], true);
-    ///
-    /// let model_output = no_grad(|| {
-    ///  bert_model
-    ///      .forward_t(
-    ///          Some(&input_tensor),
-    ///          Some(&mask),
-    ///          Some(&token_type_ids),
-    ///          Some(&position_ids),
-    ///          None,
-    ///          None,
-    ///          None,
-    ///          false,
-    ///      )
-    ///      .unwrap()
-    /// });
-    /// ```
+    ///   - `last_hidden_state` - Optional array of shape (*batch size*, *sequence_length*, *hidden_size*)
+    ///   - `logits` - Optional array of shape (*batch size*, *num_labels*)
+    ///   - `start_logits` - Optional array of shape (*batch size*, *sequence_length*) containing the logits for start of the answer
+    ///   - `end_logits` - Optional array of shape (*batch size*, *sequence_length*) containing the logits for end of the answer
+    ///   - `hidden_states` - `Option<Vec<ArrayD<f32>>>` of length *num_hidden_layers* with shape (*batch size*, *sequence_length*, *hidden_size*)
+    ///   - `attentions` - `Option<Vec<ArrayD<f32>>>` of length *num_hidden_layers* with shape (*batch size*, *sequence_length*, *hidden_size*)
     pub fn forward(
         &self,
-        input_ids: Option<&Tensor>,
-        attention_mask: Option<&Tensor>,
-        token_type_ids: Option<&Tensor>,
-        position_ids: Option<&Tensor>,
-        input_embeds: Option<&Tensor>,
+        input_ids: Option<&ArrayD<i64>>,
+        attention_mask: Option<&ArrayD<i64>>,
+        token_type_ids: Option<&ArrayD<i64>>,
+        position_ids: Option<&ArrayD<i64>>,
+        input_embeds: Option<&ArrayD<f32>>,
     ) -> Result<ONNXEncoderModelOutput, RustBertError> {
-        let mut input_dict = HashMap::new();
+        let mut input_dict: HashMap<&str, ONNXInput> = HashMap::new();
         if let Some(input_ids) = input_ids {
-            input_dict.insert(INPUT_IDS_NAME, input_ids);
+            input_dict.insert(INPUT_IDS_NAME, ONNXInput::I64(input_ids.clone()));
         }
         if let Some(attention_mask) = attention_mask {
-            input_dict.insert(ATTENTION_MASK_NAME, attention_mask);
+            input_dict.insert(ATTENTION_MASK_NAME, ONNXInput::I64(attention_mask.clone()));
         }
         if let Some(token_type_ids) = token_type_ids {
-            input_dict.insert(TOKEN_TYPE_IDS, token_type_ids);
+            input_dict.insert(TOKEN_TYPE_IDS, ONNXInput::I64(token_type_ids.clone()));
         }
         if let Some(position_ids) = position_ids {
-            input_dict.insert(POSITION_IDS, position_ids);
+            input_dict.insert(POSITION_IDS, ONNXInput::I64(position_ids.clone()));
         }
         if let Some(input_embeds) = input_embeds {
-            input_dict.insert(INPUT_EMBEDS, input_embeds);
+            input_dict.insert(INPUT_EMBEDS, ONNXInput::F32(input_embeds.clone()));
         }
 
-        let inputs_arrays = self
-            .name_mapping
-            .input_names
-            .iter()
-            .map(|input_name| {
-                if let Some(tensor) = input_dict.remove(input_name.as_str()) {
-                    tch_tensor_to_ndarray(tensor)
-                } else {
-                    Err(RustBertError::OrtError(format!(
-                        "{input_name} not found but expected by model."
-                    )))
-                }
+        let reference_shape: Vec<usize> = input_ids
+            .map(|array| array.shape().to_vec())
+            .or_else(|| input_embeds.map(|array| array.shape().to_vec()))
+            .map(|mut shape| {
+                shape.truncate(2);
+                shape
             })
-            .collect::<Result<Vec<_>, RustBertError>>()?;
+            .unwrap_or_default();
 
-        let input_values = inputs_arrays
-            .iter()
-            .map(|array| array_to_ort(&self.session, array).unwrap())
-            .collect::<Vec<_>>();
+        let mut input_values = Vec::with_capacity(self.name_mapping.input_names.len());
+        for input_name in &self.name_mapping.input_names {
+            if let Some(input) = input_dict.remove(input_name.as_str()) {
+                input_values.push((input_name.clone(), input.into_value()?));
+            } else if input_name.as_str() == TOKEN_TYPE_IDS || input_name.as_str() == POSITION_IDS {
+                // BERT-style exports declare the segment / position ids as required
+                // inputs. Their canonical default for single-sentence inputs is 0.
+                let zeros = ndarray::ArrayD::<i64>::zeros(IxDyn(&reference_shape));
+                input_values.push((input_name.clone(), ONNXInput::I64(zeros).into_value()?));
+            } else {
+                return Err(RustBertError::OrtError(format!(
+                    "{input_name} not found but expected by model."
+                )));
+            }
+        }
 
-        let outputs = self.session.run(input_values)?;
+        let mut session = self.session.lock().unwrap();
+        let outputs = session.run(input_values)?;
 
-        let last_hidden_state = self
-            .name_mapping
-            .output_names
-            .get(LAST_HIDDEN_STATE)
-            .map(|pos| ort_tensor_to_tch(&outputs[*pos]))
-            .transpose()?;
-        let logits = self
-            .name_mapping
-            .output_names
-            .get(LOGITS)
-            .map(|pos| ort_tensor_to_tch(&outputs[*pos]))
-            .transpose()?;
-        let start_logits = self
-            .name_mapping
-            .output_names
-            .get(START_LOGITS)
-            .map(|pos| ort_tensor_to_tch(&outputs[*pos]))
-            .transpose()?;
-        let end_logits = self
-            .name_mapping
-            .output_names
-            .get(END_LOGITS)
-            .map(|pos| ort_tensor_to_tch(&outputs[*pos]))
-            .transpose()?;
+        fn extract_output(
+            outputs: &ort::session::SessionOutputs,
+            name: &str,
+        ) -> Result<Option<ArrayD<f32>>, RustBertError> {
+            outputs.get(name).map(ort_output_to_array_f32).transpose()
+        }
+
+        let last_hidden_state = extract_output(&outputs, LAST_HIDDEN_STATE)?;
+        let logits = extract_output(&outputs, LOGITS)?;
+        let start_logits = extract_output(&outputs, START_LOGITS)?;
+        let end_logits = extract_output(&outputs, END_LOGITS)?;
 
         let (hidden_states, attentions) = if self.name_mapping.output_names.len() > 1 {
             let hidden_states = self
@@ -187,19 +141,27 @@ impl ONNXEncoder {
                 .output_names
                 .iter()
                 .filter(|(name, _)| name.contains("hidden_states"))
-                .map(|(_, position)| outputs.get(*position))
-                .map(|array| array.map(|array_value| ort_tensor_to_tch(array_value).unwrap()))
-                .collect::<Option<Vec<_>>>();
+                .map(|(name, _)| {
+                    outputs
+                        .get(name.as_str())
+                        .ok_or_else(|| RustBertError::OrtError(format!("Output {name} not found.")))
+                        .and_then(ort_output_to_array_f32)
+                })
+                .collect::<Result<Vec<_>, RustBertError>>()?;
 
             let attentions = self
                 .name_mapping
                 .output_names
                 .iter()
                 .filter(|(name, _)| name.contains("attentions"))
-                .map(|(_, position)| outputs.get(*position))
-                .map(|array| array.map(|array_value| ort_tensor_to_tch(array_value).unwrap()))
-                .collect::<Option<Vec<_>>>();
-            (hidden_states, attentions)
+                .map(|(name, _)| {
+                    outputs
+                        .get(name.as_str())
+                        .ok_or_else(|| RustBertError::OrtError(format!("Output {name} not found.")))
+                        .and_then(ort_output_to_array_f32)
+                })
+                .collect::<Result<Vec<_>, RustBertError>>()?;
+            (Some(hidden_states), Some(attentions))
         } else {
             (None, None)
         };
@@ -219,15 +181,15 @@ impl ONNXEncoder {
 /// encoder stacks for multiple stacks. The end-user should extract the required output that is provided by the model exported.
 pub struct ONNXEncoderModelOutput {
     /// Last hidden states, typically used by masked language model encoder models
-    pub last_hidden_state: Option<Tensor>,
+    pub last_hidden_state: Option<ArrayD<f32>>,
     /// logits, typically used by models with a sequence of classification head
-    pub logits: Option<Tensor>,
+    pub logits: Option<ArrayD<f32>>,
     /// logits marking the start location of a span (e.g. for extractive question answering tasks)
-    pub start_logits: Option<Tensor>,
+    pub start_logits: Option<ArrayD<f32>>,
     /// logits marking the end location of a span (e.g. for extractive question answering tasks)
-    pub end_logits: Option<Tensor>,
+    pub end_logits: Option<ArrayD<f32>>,
     /// Hidden states for intermediate layers of the model
-    pub hidden_states: Option<Vec<Tensor>>,
+    pub hidden_states: Option<Vec<ArrayD<f32>>>,
     /// Attention weights for intermediate layers of the model
-    pub attentions: Option<Vec<Tensor>>,
+    pub attentions: Option<Vec<ArrayD<f32>>>,
 }
