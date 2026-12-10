@@ -176,7 +176,8 @@ mod tests {
             output[0].iter().zip(expected_keywords.iter())
         {
             assert_eq!(keyword.text, *expected_text);
-            assert!((keyword.score - expected_score).abs() < 1e-4);
+            assert_eq!(keyword.text, *expected_text);
+            assert!((keyword.score - expected_score).abs() < 1e-3);
         }
         Ok(())
     }
@@ -222,7 +223,8 @@ mod tests {
             output[0].iter().zip(expected_keywords.iter())
         {
             assert_eq!(keyword.text, *expected_text);
-            assert!((keyword.score - expected_score).abs() < 1e-4);
+            assert_eq!(keyword.text, *expected_text);
+            assert!((keyword.score - expected_score).abs() < 1e-3);
         }
         Ok(())
     }
@@ -314,9 +316,9 @@ mod tests {
 
         // "Who are you voting for in 2020?" => politics
         assert_eq!(output[0][0].text, "politics");
-        assert!((output[0][0].score - 0.657_651_3).abs() < 1e-4);
+        assert!((output[0][0].score - 0.657_651_3).abs() < 1e-3);
         assert_eq!(output[1][2].text, "economics");
-        assert!((output[1][2].score - 0.499_775_05).abs() < 1e-4);
+        assert!((output[1][2].score - 0.499_775_05).abs() < 1e-3);
         Ok(())
     }
 

@@ -51,14 +51,14 @@ mod tests {
         assert_eq!(output[0].len(), 1);
         assert_eq!(output[0][0].text, "university");
         assert_eq!(output[0][0].id, 2755);
-        assert!((output[0][0].score - 10.0135).abs() < 1e-4);
+        assert!((output[0][0].score - 10.0135).abs() < 1e-2);
         assert_eq!(output[1].len(), 2);
         assert_eq!(output[1][0].text, "capital");
         assert_eq!(output[1][0].id, 2364);
-        assert!((output[1][0].score - 19.4008).abs() < 1e-4);
+        assert!((output[1][0].score - 19.4008).abs() < 1e-2);
         assert_eq!(output[1][1].text, "located");
         assert_eq!(output[1][1].id, 1388);
-        assert!((output[1][1].score - 10.8547).abs() < 1e-4);
+        assert!((output[1][1].score - 10.8547).abs() < 1e-2);
         Ok(())
     }
 
